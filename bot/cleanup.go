@@ -50,8 +50,9 @@ func (s *Service) CleanupGames() {
 }
 
 // deleteGame удаляет из чата сообщение игры, все ее объявления и сообщение оплаты. Возвращает true, если игру можно
-// убрать из данных. При нехватке прав запись остаётся до следующей очистки, при прочих ошибках (например, сообщение уже
-// удалили вручную) убирается.
+// убрать из данных. При нехватке прав запись остается до следующей очистки.
+// Telegram Bot API запрещает удалять сообщения старше 48 часов, даже администратору.
+// При ответе "message can't be deleted" прекращаем удаление из чата и убираем игру из данных и с доски.
 func (s *Service) deleteGame(match storage.Game) bool {
 	messageIDs := []int{match.MessageID}
 	if match.Announce != nil {
@@ -67,6 +68,12 @@ func (s *Service) deleteGame(match storage.Game) bool {
 		if err == nil {
 			continue
 		}
+		var telegramError *tgbotapi.Error
+		if errors.As(err, &telegramError) && strings.Contains(telegramError.Message, "message can't be deleted") {
+			log.Printf("Telegram запретил удаление сообщения %d игры %s, игра убирается только из данных и с доски: %v",
+				messageID, match.Date, err)
+			return true
+		}
 		if isInsufficientRights(err) {
 			log.Printf("Нет прав удалить сообщение %d игры %s, повторю при следующей очистке", messageID, match.Date)
 			return false
@@ -77,13 +84,11 @@ func (s *Service) deleteGame(match storage.Game) bool {
 	return true
 }
 
-// isInsufficientRights сообщает, что у бота нет прав на действие в чате. Без права удалять сообщения Telegram отвечает
-// "message can't be deleted" на сообщения старше 48 часов, поэтому эта ошибка тоже считается нехваткой прав.
+// isInsufficientRights сообщает, что Telegram явно указал на нехватку прав.
 func isInsufficientRights(err error) bool {
 	var telegramError *tgbotapi.Error
 	if !errors.As(err, &telegramError) {
 		return false
 	}
-	return strings.Contains(telegramError.Message, "not enough rights") ||
-		strings.Contains(telegramError.Message, "message can't be deleted")
+	return strings.Contains(telegramError.Message, "not enough rights")
 }

@@ -69,7 +69,6 @@ func TestCleanupGames_NothingToDo(t *testing.T) {
 func TestCleanupGames_NoRightsKeepsGame(t *testing.T) {
 	for _, message := range []string{
 		"Bad Request: not enough rights to delete a message",
-		"Bad Request: message can't be deleted",
 	} {
 		sender := &mockSender{pinnedMessageID: testBoardID, requestErr: func(request tgbotapi.Chattable) error {
 			if _, ok := request.(tgbotapi.DeleteMessageConfig); ok {
@@ -85,6 +84,39 @@ func TestCleanupGames_NoRightsKeepsGame(t *testing.T) {
 		if len(repository.data.Games) != 1 {
 			t.Errorf("%q: игра остаётся до следующей очистки: %+v", message, repository.data.Games)
 		}
+	}
+}
+
+func TestCleanupGames_TelegramRestrictionRemovesGameFromDataAndBoard(t *testing.T) {
+	sender := &mockSender{pinnedMessageID: testBoardID, requestErr: func(request tgbotapi.Chattable) error {
+		if _, ok := request.(tgbotapi.DeleteMessageConfig); ok {
+			return &tgbotapi.Error{Code: 400, Message: "Bad Request: message can't be deleted"}
+		}
+		return nil
+	}}
+	repository := &mockRepo{data: storage.Data{BoardMessageID: testBoardID, Games: []storage.Game{
+		{Date: "2026-10-01", MessageID: 1, Finished: true,
+			Announce: &storage.Announce{MessageID: 2, PreviousIDs: []int{3}},
+			Payment:  &storage.Payment{RenterID: 5, MessageID: 4}},
+	}}}
+	service := newService(sender, repository, tuesday)
+	service.CleanupGames()
+
+	if len(repository.data.Games) != 0 {
+		t.Fatalf("игра должна уйти из данных: %+v", repository.data.Games)
+	}
+	if got := deletedIDs(sender.requested); !slices.Equal(got, []int{1}) {
+		t.Fatalf("после запрета Telegram удаление остальных сообщений прекращается: %v", got)
+	}
+	boardEdits := edits(sender.requested)
+	if len(boardEdits) != 1 || boardEdits[0].MessageID != testBoardID ||
+		boardEdits[0].Text != "<b>Расписание игр</b>\nБлижайших игр пока нет" {
+		t.Fatalf("доска должна обновиться без удаленной игры: %+v", boardEdits)
+	}
+	requests, saves := len(sender.requested), repository.saves
+	service.CleanupGames()
+	if len(sender.requested) != requests || repository.saves != saves {
+		t.Fatal("при следующей очистке попытка удаления не должна повторяться")
 	}
 }
 
